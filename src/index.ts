@@ -12,7 +12,8 @@ import {
   splitSqlCommands,
 } from "./utils.js"
 
-const MIGRATION_DIR = path.join(process.cwd(), "migrations")
+// Resolved on each call (not at import time) so it follows the current working directory.
+const getMigrationDir = () => path.join(process.cwd(), "migrations")
 const MIGRATION_TABLE_NAME = "migrations"
 const MIGRATION_FILE_PATTERN = /^\d{14}(_.*)?\.sql$/i
 const SCHEMA_FILE = "schema.sql"
@@ -165,7 +166,7 @@ const throwIfDigestsDiffer = (
  */
 export const createDatabaseMigration = async (
   migrationName = "",
-  migrationDir = MIGRATION_DIR,
+  migrationDir = getMigrationDir(),
 ) => {
   if (!fs.existsSync(migrationDir)) {
     fs.mkdirSync(migrationDir, { recursive: true })
@@ -192,7 +193,7 @@ export const createDatabaseMigration = async (
  */
 export const databaseNeedsMigration = async (
   client: ClientBase,
-  migrationDir = MIGRATION_DIR,
+  migrationDir = getMigrationDir(),
   migrationTableName = MIGRATION_TABLE_NAME,
   log = {
     debug: (message: unknown) => console.debug(message),
@@ -229,7 +230,7 @@ export const databaseNeedsMigration = async (
  */
 export const migrateDatabase = async (
   client: Client,
-  migrationDir = MIGRATION_DIR,
+  migrationDir = getMigrationDir(),
   migrationTableName = MIGRATION_TABLE_NAME,
   schemaFile = SCHEMA_FILE,
   throwOnChangedSchema = false,
@@ -373,7 +374,7 @@ export const migrateDatabase = async (
  */
 export const migrateV2ToV3 = async (
   client: Client,
-  migrationDir = MIGRATION_DIR,
+  migrationDir = getMigrationDir(),
   migrationTableName = MIGRATION_TABLE_NAME,
   schemaFile = SCHEMA_FILE,
   log = {

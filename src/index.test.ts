@@ -1,6 +1,6 @@
 import crypto from "crypto"
 import fs from "fs"
-import mockFs from "mock-fs"
+import os from "os"
 import path from "path"
 import type { QueryResult } from "pg"
 import { Client } from "pg"
@@ -35,14 +35,43 @@ const getDigestFromString = (str: string) =>
     .update(new Uint8Array(Buffer.from(str, "utf-8")))
     .digest("hex")
 
+type FileTree = { [name: string]: string | FileTree }
+
+/**
+ * Writes a tree of directories and files into the test's temp directory (which process.cwd() points at). Keys are
+ * names relative to their parent; string values are file contents and object values are directories.
+ */
+const writeTree = (tree: FileTree, dir = tempDir) => {
+  fs.mkdirSync(dir, { recursive: true })
+  for (const [name, value] of Object.entries(tree)) {
+    const target = path.join(dir, name)
+    if (typeof value === "string") {
+      fs.writeFileSync(target, value, "utf8")
+    } else {
+      writeTree(value, target)
+    }
+  }
+}
+
+let tempDir: string
+
+beforeEach(() => {
+  // Each test gets its own real directory, and process.cwd() points at it so default paths
+  // (./migrations, ./schema.sql, ./pg_migrate_v2_to_v3_migration.sql) land inside it.
+  tempDir = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "pg-migrate-test-")),
+  )
+  vi.spyOn(process, "cwd").mockReturnValue(tempDir)
+})
+
 afterEach(() => {
   vi.useRealTimers()
-  mockFs.restore()
+  vi.restoreAllMocks()
+  fs.rmSync(tempDir, { recursive: true, force: true })
 })
 
 describe("createDatabaseMigration()", () => {
   it("creates file with required arguments set", async () => {
-    mockFs({})
     vi.setSystemTime(new Date("2020-01-02T03:04:05Z"))
 
     const actual = await createDatabaseMigration()
@@ -53,7 +82,6 @@ describe("createDatabaseMigration()", () => {
   })
 
   it("creates file with all arguments set", async () => {
-    mockFs({})
     vi.setSystemTime(new Date("2020-01-02T03:04:05Z"))
 
     const actual = await createDatabaseMigration(
@@ -73,8 +101,6 @@ describe("createDatabaseMigration()", () => {
 
 describe("databaseNeedsMigration()", () => {
   it("returns true when database does not contain migration table", async () => {
-    mockFs({})
-
     const client = new Client()
     const mockQuery = (
       vi.spyOn(client, "query") as MockInstance<() => Promise<QueryResult>>
@@ -89,8 +115,8 @@ describe("databaseNeedsMigration()", () => {
   })
 
   it("returns true when there are migrations that have not been applied to database", async () => {
-    mockFs({
-      [path.join(process.cwd(), "migrations")]: {
+    writeTree({
+      migrations: {
         "20200102030405_unapplied_migration.sql": "migration1",
       },
     })
@@ -113,8 +139,6 @@ describe("databaseNeedsMigration()", () => {
   })
 
   it("warns when migration is in database and not in filesystem", async () => {
-    mockFs({})
-
     const mockWarn = vi.fn<typeof console.warn>()
     const client = new Client()
     const mockQuery = (
@@ -146,8 +170,8 @@ describe("databaseNeedsMigration()", () => {
   })
 
   it("throws when migration in database and filesystem have different digests", async () => {
-    mockFs({
-      [path.join(process.cwd(), "migrations")]: {
+    writeTree({
+      migrations: {
         "20200102030405.sql": "migration1",
         "20200102030406.sql": "migration2",
       },
@@ -181,8 +205,8 @@ describe("databaseNeedsMigration()", () => {
   })
 
   it("returns false when database does not need migration with all arguments set", async () => {
-    mockFs({
-      [path.join(process.cwd(), "migrationDir")]: {
+    writeTree({
+      migrationDir: {
         "20200102030405_first_migration.sql": "migration1",
         "20200102030406_second_migration.sql": "migration2",
       },
@@ -223,8 +247,8 @@ describe("databaseNeedsMigration()", () => {
   })
 
   it("returns false when database does not need migration with required arguments set", async () => {
-    mockFs({
-      [path.join(process.cwd(), "migrations")]: {
+    writeTree({
+      migrations: {
         "20200102030405.sql": "migration1",
         "20200102030406.sql": "migration2",
       },
@@ -259,8 +283,6 @@ describe("databaseNeedsMigration()", () => {
 
 describe("migrateDatabase()", () => {
   it("creates migration table if it does not exist", async () => {
-    mockFs({})
-
     const client = new Client()
     const mockQuery = (
       vi.spyOn(client, "query") as MockInstance<() => Promise<QueryResult>>
@@ -285,8 +307,8 @@ describe("migrateDatabase()", () => {
   })
 
   it("ignores files with invalid names", async () => {
-    mockFs({
-      [path.join(process.cwd(), "migrations")]: {
+    writeTree({
+      migrations: {
         "my-file.sql": "migration1",
       },
     })
@@ -316,8 +338,8 @@ describe("migrateDatabase()", () => {
   })
 
   it("warns when migration is in database and not in filesystem", async () => {
-    mockFs({
-      [path.join(process.cwd(), "migrations")]: {},
+    writeTree({
+      migrations: {},
     })
 
     const mockWarn = vi.fn<typeof console.warn>()
@@ -367,8 +389,8 @@ describe("migrateDatabase()", () => {
   })
 
   it("throws when migration in database and filesystem have different digests", async () => {
-    mockFs({
-      [path.join(process.cwd(), "migrations")]: {
+    writeTree({
+      migrations: {
         "20200101000000_first_migration.sql": "migration1",
         "20200101000001_second_migration.sql": "migration2",
       },
@@ -421,9 +443,9 @@ describe("migrateDatabase()", () => {
       digest: getDigestFromString(`migration${i}-1;migration${i}-2;`),
     }))
 
-    mockFs({
-      [schemaFilePath]: "old-schema",
-      [path.join(process.cwd(), "migrations")]: files.reduce(
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: files.reduce(
         (map, { filename, content }) => {
           map[filename] = content
           return map
@@ -478,15 +500,14 @@ describe("migrateDatabase()", () => {
   })
 
   it("applies migration without transaction", async () => {
-    const schemaFilePath = path.join(process.cwd(), "schema.sql")
     const migration = `-- no_transaction
 -- Semicolon inside string literal should not be treated as command separator.
 update my_table set column = 'value1;value2';
 migration2`
 
-    mockFs({
-      [schemaFilePath]: "old-schema",
-      [path.join(process.cwd(), "migrations")]: {
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: {
         "20200101000000.sql": migration,
       },
     })
@@ -520,9 +541,9 @@ migration2`
   })
 
   it("updates statement_timeout when value is provided", async () => {
-    mockFs({
-      [path.join(process.cwd(), "schema.sql")]: "old-schema",
-      [path.join(process.cwd(), "migrations")]: {
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: {
         "20200101000000_first_migration.sql": "migration1",
       },
     })
@@ -582,12 +603,11 @@ migration2`
   })
 
   it("throws when throwOnChangedSchema=true and schema is changed by migration", async () => {
-    const schemaFilePath = path.join(process.cwd(), "schema.sql")
     const migration = "migration1"
 
-    mockFs({
-      [schemaFilePath]: "old-schema",
-      [path.join(process.cwd(), "migrations")]: {
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: {
         "20200101000000.sql": migration,
       },
     })
@@ -621,12 +641,11 @@ migration2`
   })
 
   it("does not throw when throwOnChangedSchema=true and schema is not changed by migration", async () => {
-    const schemaFilePath = path.join(process.cwd(), "schema.sql")
     const migration = "migration1"
 
-    mockFs({
-      [schemaFilePath]: "old-schema",
-      [path.join(process.cwd(), "migrations")]: {
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: {
         "20200101000000.sql": migration,
       },
     })
@@ -661,8 +680,14 @@ migration2`
 })
 
 describe("migrateDatabase() error handling", () => {
-  const migrationDir = path.join(process.cwd(), "migrations")
-  const schemaFilePath = path.join(process.cwd(), "schema.sql")
+  // Assigned in beforeEach: process.cwd() only points at the temp dir once a test is running.
+  let migrationDir: string
+  let schemaFilePath: string
+
+  beforeEach(() => {
+    migrationDir = path.join(process.cwd(), "migrations")
+    schemaFilePath = path.join(process.cwd(), "schema.sql")
+  })
 
   const createLog = () => ({
     debug: vi.fn<(message: unknown) => void>(),
@@ -725,9 +750,9 @@ describe("migrateDatabase() error handling", () => {
     )
 
   it("throws, rolls back, and releases the lock when a migration file is empty", async () => {
-    mockFs({
-      [schemaFilePath]: "old-schema",
-      [migrationDir]: { "20200101000000_empty.sql": "  \n\n  " },
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: { "20200101000000_empty.sql": "  \n\n  " },
     })
     const { client, sqls } = createClient()
 
@@ -744,9 +769,9 @@ describe("migrateDatabase() error handling", () => {
   })
 
   it("rolls back, releases the lock, and stops applying migrations when a migration fails", async () => {
-    mockFs({
-      [schemaFilePath]: "old-schema",
-      [migrationDir]: {
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: {
         "20200101000000_first.sql": "first",
         "20200101000001_second.sql": "second",
         "20200101000002_third.sql": "third",
@@ -775,9 +800,9 @@ describe("migrateDatabase() error handling", () => {
   })
 
   it("logs a rollback failure and rethrows the original migration error", async () => {
-    mockFs({
-      [schemaFilePath]: "old-schema",
-      [migrationDir]: { "20200101000000.sql": "bad" },
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: { "20200101000000.sql": "bad" },
     })
     const rollbackError = new Error("connection terminated")
     const { client, sqls } = createClient(sql => {
@@ -798,9 +823,9 @@ describe("migrateDatabase() error handling", () => {
   })
 
   it("does not roll back when a no_transaction migration fails", async () => {
-    mockFs({
-      [schemaFilePath]: "old-schema",
-      [migrationDir]: {
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: {
         "20200101000000.sql":
           "-- no_transaction\ncreate index concurrently a on t (a);\nbad;",
       },
@@ -826,9 +851,9 @@ describe("migrateDatabase() error handling", () => {
   })
 
   it("logs and swallows an error when releasing the lock fails after success", async () => {
-    mockFs({
-      [schemaFilePath]: "old-schema",
-      [migrationDir]: { "20200101000000.sql": "migration1" },
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: { "20200101000000.sql": "migration1" },
     })
     vi.mocked(dumpSchema).mockResolvedValueOnce("new-schema")
     const unlockError = new Error("unlock failed")
@@ -847,9 +872,9 @@ describe("migrateDatabase() error handling", () => {
   })
 
   it("rethrows the migration error, not the lock release error, when both fail", async () => {
-    mockFs({
-      [schemaFilePath]: "old-schema",
-      [migrationDir]: { "20200101000000.sql": "bad" },
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: { "20200101000000.sql": "bad" },
     })
     const unlockError = new Error("unlock failed")
     const { client } = createClient(sql => {
@@ -868,7 +893,7 @@ describe("migrateDatabase() error handling", () => {
   })
 
   it("releases the lock when the migration table cannot be created", async () => {
-    mockFs({ [migrationDir]: {} })
+    writeTree({ migrations: {} })
     const { client, sqls } = createClient(sql => {
       if (sql.startsWith("create table if not exists")) {
         throw new Error("permission denied for schema public")
@@ -883,9 +908,9 @@ describe("migrateDatabase() error handling", () => {
   })
 
   it("does not apply migrations or release the lock when acquiring the lock fails", async () => {
-    mockFs({
-      [schemaFilePath]: "old-schema",
-      [migrationDir]: { "20200101000000.sql": "migration1" },
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: { "20200101000000.sql": "migration1" },
     })
     const { client, sqls } = createClient(sql => {
       if (sql.includes("pg_try_advisory_lock")) {
@@ -902,9 +927,9 @@ describe("migrateDatabase() error handling", () => {
   })
 
   it("restores statement_timeout when a migration fails", async () => {
-    mockFs({
-      [schemaFilePath]: "old-schema",
-      [migrationDir]: { "20200101000000.sql": "bad" },
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: { "20200101000000.sql": "bad" },
     })
     const { client, mockQuery } = createClient(sql => {
       if (sql === "bad") {
@@ -924,9 +949,9 @@ describe("migrateDatabase() error handling", () => {
   })
 
   it("restores statement_timeout when acquiring the lock fails", async () => {
-    mockFs({
-      [schemaFilePath]: "old-schema",
-      [migrationDir]: { "20200101000000.sql": "migration1" },
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: { "20200101000000.sql": "migration1" },
     })
     const { client, mockQuery } = createClient(sql => {
       if (sql.includes("pg_try_advisory_lock")) {
@@ -946,9 +971,9 @@ describe("migrateDatabase() error handling", () => {
   })
 
   it("logs a statement_timeout restore failure without masking the migration error", async () => {
-    mockFs({
-      [schemaFilePath]: "old-schema",
-      [migrationDir]: { "20200101000000.sql": "bad" },
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: { "20200101000000.sql": "bad" },
     })
     const restoreError = new Error("restore failed")
     const { client } = createClient((sql, values) => {
@@ -972,7 +997,7 @@ describe("migrateDatabase() error handling", () => {
   })
 
   it("restores statement_timeout when there are no migrations to apply", async () => {
-    mockFs({ [schemaFilePath]: "old-schema", [migrationDir]: {} })
+    writeTree({ "schema.sql": "old-schema", migrations: {} })
     const { client, mockQuery } = createClient()
 
     await runMigrate(client, createLog(), 300)
@@ -986,16 +1011,14 @@ describe("migrateDatabase() error handling", () => {
 
 describe("migrateV2ToV3", () => {
   it("throws if migration directory does not exist", async () => {
-    mockFs({})
-
     await expect(migrateV2ToV3(new Client())).rejects.toThrow(
       /^The directory .* does not exist$/,
     )
   })
 
   it("throws if migration table does not exist", async () => {
-    mockFs({
-      [path.join(process.cwd(), "migrations")]: {
+    writeTree({
+      migrations: {
         "20200101000000_first_migration.sql": "migration1",
       },
     })
@@ -1016,8 +1039,8 @@ describe("migrateV2ToV3", () => {
 
   it("drops and recreates migration table, renames files, and writes pg_migrate_v2_to_v3_migration.sql", async () => {
     const schemaFilePath = path.join(process.cwd(), "schema.sql")
-    mockFs({
-      [path.join(process.cwd(), "migrations")]: {
+    writeTree({
+      migrations: {
         "0001.sql": "migration1",
         "0002.sql": "migration2",
         "0003.sql": "migration3",
@@ -1115,16 +1138,14 @@ commit;`)
 
 describe("overwriteDatabaseMd5()", () => {
   it("throws when migration file does not exist", async () => {
-    mockFs({})
-
     await expect(
       overwriteDatabaseMd5(new Client(), "path/to/migration-file.sql"),
     ).rejects.toThrow(/^The file .* does not exist$/)
   })
 
   it("throws when migration table does not exist", async () => {
-    mockFs({
-      [path.join(process.cwd(), "migrations")]: {
+    writeTree({
+      migrations: {
         "20200101000000_first_migration.sql": "migration1",
       },
     })
@@ -1151,8 +1172,8 @@ describe("overwriteDatabaseMd5()", () => {
   })
 
   it("throws when migration row is not in table", async () => {
-    mockFs({
-      [path.join(process.cwd(), "migrations")]: {
+    writeTree({
+      migrations: {
         "20200101000000_first_migration.sql": "migration1",
       },
     })
@@ -1190,8 +1211,8 @@ describe("overwriteDatabaseMd5()", () => {
   })
 
   it("updates database md5 to match file md5", async () => {
-    mockFs({
-      [path.join(process.cwd(), "migrations")]: {
+    writeTree({
+      migrations: {
         "20200101000000_first_migration.sql": "migration1",
       },
     })
@@ -1236,8 +1257,8 @@ describe("overwriteDatabaseMd5()", () => {
   })
 
   it("does not update database md5 when digests already match", async () => {
-    mockFs({
-      [path.join(process.cwd(), "migrations")]: {
+    writeTree({
+      migrations: {
         "20200101000000_first_migration.sql": "migration1",
       },
     })
@@ -1275,8 +1296,8 @@ describe("dumpSchemaToFile()", () => {
   it("updates schema file with current database schema", async () => {
     const schemaFilePath = path.join(process.cwd(), "schema.sql")
 
-    mockFs({
-      [schemaFilePath]: "old-schema",
+    writeTree({
+      "schema.sql": "old-schema",
     })
 
     const mockDumpSchema = vi
@@ -1296,8 +1317,8 @@ describe("dumpSchemaToFile()", () => {
   it("throws when throwOnChangedSchema=true and schema is changed by migration", async () => {
     const schemaFilePath = path.join(process.cwd(), "schema.sql")
 
-    mockFs({
-      [schemaFilePath]: "old-schema",
+    writeTree({
+      "schema.sql": "old-schema",
     })
 
     vi.mocked(dumpSchema).mockResolvedValueOnce("new-schema")
@@ -1312,8 +1333,8 @@ describe("dumpSchemaToFile()", () => {
   it("does not throw when throwOnChangedSchema=true and schema is not changed by migration", async () => {
     const schemaFilePath = path.join(process.cwd(), "schema.sql")
 
-    mockFs({
-      [schemaFilePath]: "old-schema",
+    writeTree({
+      "schema.sql": "old-schema",
     })
 
     const mockInfo = vi.fn<typeof console.warn>()

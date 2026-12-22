@@ -577,13 +577,11 @@ __metadata:
   dependencies:
     "@eslint/js": "npm:^9.39.5"
     "@inquirer/prompts": "npm:^8.2.0"
-    "@types/mock-fs": "npm:^4.13.4"
     "@types/pg": "npm:^8.16.0"
     "@types/yargs": "npm:^17.0.35"
     eslint: "npm:^9.39.5"
     globals: "npm:^17.2.0"
     jiti: "npm:^2.6.1"
-    mock-fs: "npm:^5.5.0"
     pg: "npm:^8.18.0"
     prettier: "npm:^3.0.3"
     prettier-plugin-organize-imports: "npm:^4.3.0"
@@ -760,15 +758,6 @@ __metadata:
   version: 7.0.15
   resolution: "@types/json-schema@npm:7.0.15"
   checksum: 10c0/a996a745e6c5d60292f36731dd41341339d4eeed8180bb09226e5c8d23759067692b1d88e5d91d72ee83dfc00d3aca8e7bd43ea120516c17922cbcb7c3e252db
-  languageName: node
-  linkType: hard
-
-"@types/mock-fs@npm:^4.13.4":
-  version: 4.13.4
-  resolution: "@types/mock-fs@npm:4.13.4"
-  dependencies:
-    "@types/node": "npm:*"
-  checksum: 10c0/687c8e36d91031529924fd89011b7a87167ea33a1b92a9d845f0feb1a5157f168412c62ee308e57b9a71fd938197b4c71ca1784eb44e8a7cbdd816011ffd7f65
   languageName: node
   linkType: hard
 
@@ -1953,13 +1942,6 @@ __metadata:
   dependencies:
     brace-expansion: "npm:^1.1.7"
   checksum: 10c0/2ecbdc0d33f07bddb0315a8b5afbcb761307a8778b48f0b312418ccbced99f104a2d17d8aca7573433c70e8ccd1c56823a441897a45e384ea76ef401a26ace70
-  languageName: node
-  linkType: hard
-
-"mock-fs@npm:^5.5.0":
-  version: 5.5.0
-  resolution: "mock-fs@npm:5.5.0"
-  checksum: 10c0/56539c9ab1d29b72c4b3b54f003808c7c51e5c82454a80fc46fd811f40401652da32412bbf26daa4eabff0e44a08eeafbeb6c885c60c1111b5429a4279efbda4
   languageName: node
   linkType: hard
 
