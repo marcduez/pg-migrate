@@ -44,14 +44,88 @@ describe("splitSqlCommands()", () => {
       "-- don't do this\nselect 1; select 2;",
       ["-- don't do this\nselect 1", "select 2"],
     ],
+    [
+      "a semicolon inside a line comment",
+      "select 1; -- a; b\nselect 2;",
+      ["select 1", "-- a; b\nselect 2"],
+    ],
+    [
+      "a line comment at the end without a newline",
+      "select 1; -- done; really",
+      ["select 1", "-- done; really"],
+    ],
+    [
+      "nested block comments",
+      "/* a /* b; */ c; */ select 1; select 2;",
+      ["/* a /* b; */ c; */ select 1", "select 2"],
+    ],
+    [
+      "a doubled double quote inside a quoted identifier",
+      'select 1 as "a"";b"; select 2;',
+      ['select 1 as "a"";b"', "select 2"],
+    ],
+    [
+      "an escape string with a backslash-escaped quote",
+      "select E'it\\'s; here'; select 2;",
+      ["select E'it\\'s; here'", "select 2"],
+    ],
+    [
+      "a lowercase escape string",
+      "select e'a\\';b'; select 2;",
+      ["select e'a\\';b'", "select 2"],
+    ],
+    [
+      // Without the E prefix a backslash is literal, so the string ends at the second quote.
+      "a backslash in a standard string",
+      "select 'a\\'; select 2;",
+      ["select 'a\\'", "select 2"],
+    ],
+    [
+      // An identifier ending in "e" followed by a string is not an escape string.
+      "an identifier ending in e before a string",
+      "select type'a\\'; select 2;",
+      ["select type'a\\'", "select 2"],
+    ],
+    [
+      "a tagged dollar quote",
+      "do $body$ begin perform 1; end $body$; select 2;",
+      ["do $body$ begin perform 1; end $body$", "select 2"],
+    ],
+    [
+      "a different dollar quote nested inside a tagged dollar quote",
+      "do $outer$ begin execute $$select 1;$$; end $outer$; select 2;",
+      ["do $outer$ begin execute $$select 1;$$; end $outer$", "select 2"],
+    ],
+    [
+      "quotes and comments inside a dollar quote",
+      'select $$ it\'s -- not; /* a */ "comment" $$; select 2;',
+      ['select $$ it\'s -- not; /* a */ "comment" $$', "select 2"],
+    ],
+    [
+      "positional parameters",
+      "prepare p as select $1; select 2;",
+      ["prepare p as select $1", "select 2"],
+    ],
+    [
+      "dollar signs inside identifiers",
+      "select a$b$ from t; select 2;",
+      ["select a$b$ from t", "select 2"],
+    ],
+    [
+      "an unterminated string",
+      "select 1; select 'oops; select 2;",
+      ["select 1", "select 'oops; select 2;"],
+    ],
+    [
+      "an unterminated dollar quote",
+      "select 1; select $$oops; select 2;",
+      ["select 1", "select $$oops; select 2;"],
+    ],
   ])("splits %s", (_, sql, expected) => {
     expect(splitSqlCommands(sql)).toStrictEqual(expected)
   })
 
-  // The cases below document known limitations of the regex-based splitter. They are expected to fail until the
-  // splitter understands more SQL syntax; when one starts passing, change `it.fails` to `it`.
-
-  it.fails("does not split inside dollar-quoted function bodies", () => {
+  it("does not split inside dollar-quoted function bodies", () => {
     expect(
       splitSqlCommands(
         "create function f() returns int as $$ begin return 1; end; $$ language plpgsql; select 1;",
@@ -62,22 +136,19 @@ describe("splitSqlCommands()", () => {
     ])
   })
 
-  it.fails(
-    "splits correctly when a line comment after a semicolon contains an apostrophe",
-    () => {
-      expect(
-        splitSqlCommands("select 1; -- don't\nselect 2; select 3;"),
-      ).toStrictEqual(["select 1", "-- don't\nselect 2", "select 3"])
-    },
-  )
+  it("splits correctly when a line comment after a semicolon contains an apostrophe", () => {
+    expect(
+      splitSqlCommands("select 1; -- don't\nselect 2; select 3;"),
+    ).toStrictEqual(["select 1", "-- don't\nselect 2", "select 3"])
+  })
 
-  it.fails("does not split inside double-quoted identifiers", () => {
+  it("does not split inside double-quoted identifiers", () => {
     expect(
       splitSqlCommands('create table "a;b" (id int); select 2;'),
     ).toStrictEqual(['create table "a;b" (id int)', "select 2"])
   })
 
-  it.fails("does not split inside block comments", () => {
+  it("does not split inside block comments", () => {
     expect(splitSqlCommands("/* x; y */ select 1;")).toStrictEqual([
       "/* x; y */ select 1",
     ])

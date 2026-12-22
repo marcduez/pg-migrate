@@ -85,12 +85,102 @@ export const getTimestampString = (instant = new Date()) => {
   return `${year}${month}${day}${hours}${minutes}${seconds}`
 }
 
+const IDENTIFIER_CHAR = /[A-Za-z0-9_$\u0080-￿]/
+const DOLLAR_QUOTE_TAG = /^\$(?:[A-Za-z_\u0080-￿][A-Za-z0-9_\u0080-￿]*)?\$/
+
 /**
- * Splits a SQL string into individual commands on semicolons that are not inside single-quoted string literals.
+ * Splits a SQL string into individual commands on top-level semicolons.
+ *
+ * Semicolons are ignored inside:
+ * - single-quoted strings ('...', with '' escapes) and escape strings (E'...', with backslash escapes)
+ * - double-quoted identifiers ("...", with "" escapes)
+ * - dollar-quoted strings ($$...$$ and $tag$...$tag$)
+ * - line comments (-- ...) and block comments, which may be nested
+ *
+ * Comments are kept in the output. Assumes standard_conforming_strings is on (the default since PostgreSQL 9.1).
  */
-export const splitSqlCommands = (sql: string) =>
-  sql
-    // Regex that looks for an even number of single quotes after a semicolon.
-    .split(/;(?=(?:[^']*'[^']*')*[^']*$)/)
-    .map(c => c.trim())
-    .filter(Boolean)
+export const splitSqlCommands = (sql: string) => {
+  const commands: string[] = []
+  let start = 0
+  let i = 0
+
+  const isIdentifierCharAt = (index: number) =>
+    index >= 0 && IDENTIFIER_CHAR.test(sql[index])
+
+  while (i < sql.length) {
+    const char = sql[i]
+    const next = sql[i + 1]
+
+    if (char === "-" && next === "-") {
+      // Line comment: skip to end of line.
+      const end = sql.indexOf("\n", i + 2)
+      i = end === -1 ? sql.length : end + 1
+    } else if (char === "/" && next === "*") {
+      // Block comment: PostgreSQL allows nesting.
+      let depth = 1
+      i += 2
+      while (i < sql.length && depth > 0) {
+        if (sql[i] === "/" && sql[i + 1] === "*") {
+          depth++
+          i += 2
+        } else if (sql[i] === "*" && sql[i + 1] === "/") {
+          depth--
+          i += 2
+        } else {
+          i++
+        }
+      }
+    } else if (char === "'") {
+      // String literal. E'...' (not part of a longer identifier) allows backslash escapes.
+      const isEscapeString =
+        (sql[i - 1] === "E" || sql[i - 1] === "e") && !isIdentifierCharAt(i - 2)
+      i++
+      while (i < sql.length) {
+        if (isEscapeString && sql[i] === "\\") {
+          i += 2
+        } else if (sql[i] === "'") {
+          if (sql[i + 1] === "'") {
+            i += 2
+          } else {
+            i++
+            break
+          }
+        } else {
+          i++
+        }
+      }
+    } else if (char === '"') {
+      // Quoted identifier.
+      i++
+      while (i < sql.length) {
+        if (sql[i] === '"') {
+          if (sql[i + 1] === '"') {
+            i += 2
+          } else {
+            i++
+            break
+          }
+        } else {
+          i++
+        }
+      }
+    } else if (char === "$" && !isIdentifierCharAt(i - 1)) {
+      // Dollar-quoted string, unless this is a positional parameter like $1 or part of an identifier like a$b.
+      const tag = DOLLAR_QUOTE_TAG.exec(sql.slice(i))?.[0]
+      if (tag) {
+        const end = sql.indexOf(tag, i + tag.length)
+        i = end === -1 ? sql.length : end + tag.length
+      } else {
+        i++
+      }
+    } else if (char === ";") {
+      commands.push(sql.slice(start, i))
+      start = ++i
+    } else {
+      i++
+    }
+  }
+  commands.push(sql.slice(start))
+
+  return commands.map(c => c.trim()).filter(Boolean)
+}
