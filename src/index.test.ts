@@ -572,11 +572,11 @@ migration2`
     expect(mockQuery).toHaveBeenCalledTimes(12)
     expect(mockQuery.mock.calls[0]).toStrictEqual(["show statement_timeout;"])
     expect(mockQuery.mock.calls[1]).toStrictEqual([
-      "set statement_timeout = $1;",
+      "select set_config('statement_timeout', $1, false);",
       ["300s"],
     ])
     expect(mockQuery.mock.calls[11]).toStrictEqual([
-      "set statement_timeout = $1;",
+      "select set_config('statement_timeout', $1, false);",
       ["0"],
     ])
   })
@@ -657,6 +657,330 @@ migration2`
     await expect(
       migrateDatabase(client, undefined, undefined, undefined, true),
     ).resolves.not.toThrow()
+  })
+})
+
+describe("migrateDatabase() error handling", () => {
+  const migrationDir = path.join(process.cwd(), "migrations")
+  const schemaFilePath = path.join(process.cwd(), "schema.sql")
+
+  const createLog = () => ({
+    debug: vi.fn<(message: unknown) => void>(),
+    info: vi.fn<(message: unknown) => void>(),
+    warn: vi.fn<(message: unknown) => void>(),
+    error: vi.fn<(message: unknown) => void>(),
+  })
+
+  /**
+   * Creates a client whose query() responds based on the SQL text rather than call order. `override` runs first; if it
+   * returns a value that is used as the result, and if it throws the query rejects.
+   */
+  const createClient = (
+    override: (
+      sql: string,
+      values?: unknown[],
+    ) => Partial<QueryResult> | undefined = () => undefined,
+  ) => {
+    const client = new Client()
+    const mockQuery = (
+      vi.spyOn(client, "query") as unknown as MockInstance<
+        (sql: string, values?: unknown[]) => Promise<QueryResult>
+      >
+    ).mockImplementation(async (sql: string, values?: unknown[]) => {
+      const overridden = override(sql, values)
+      if (overridden) {
+        return overridden as QueryResult
+      }
+      if (sql.includes("pg_try_advisory_lock")) {
+        return { rows: [{ acquired: true }] } as QueryResult
+      }
+      if (sql.includes("pg_advisory_unlock")) {
+        return { rows: [{ released: true }] } as QueryResult
+      }
+      if (sql.includes("information_schema.tables")) {
+        return { rows: [{ exists: true }] } as QueryResult
+      }
+      if (sql.startsWith("show statement_timeout")) {
+        return { rows: [{ statement_timeout: "0" }] } as QueryResult
+      }
+      return { rows: [] as unknown[] } as QueryResult
+    })
+    const sqls = () => mockQuery.mock.calls.map(([sql]) => sql)
+    return { client, mockQuery, sqls }
+  }
+
+  const runMigrate = (
+    client: Client,
+    log: ReturnType<typeof createLog>,
+    statementTimeoutSeconds?: number,
+  ) =>
+    migrateDatabase(
+      client,
+      migrationDir,
+      "migrations",
+      schemaFilePath,
+      false,
+      statementTimeoutSeconds,
+      log,
+    )
+
+  it("throws, rolls back, and releases the lock when a migration file is empty", async () => {
+    mockFs({
+      [schemaFilePath]: "old-schema",
+      [migrationDir]: { "20200101000000_empty.sql": "  \n\n  " },
+    })
+    const { client, sqls } = createClient()
+
+    await expect(runMigrate(client, createLog())).rejects.toThrow(
+      "File 20200101000000_empty.sql is empty",
+    )
+
+    expect(sqls()).toContain("begin transaction;")
+    expect(sqls()).toContain("rollback;")
+    expect(sqls()).not.toContain("commit;")
+    expect(sqls().some(sql => sql.startsWith("insert into"))).toBe(false)
+    expect(sqls().at(-1)).toContain("pg_advisory_unlock")
+    expect(dumpSchema).not.toHaveBeenCalled()
+  })
+
+  it("rolls back, releases the lock, and stops applying migrations when a migration fails", async () => {
+    mockFs({
+      [schemaFilePath]: "old-schema",
+      [migrationDir]: {
+        "20200101000000_first.sql": "first",
+        "20200101000001_second.sql": "second",
+        "20200101000002_third.sql": "third",
+      },
+    })
+    const { client, sqls } = createClient(sql => {
+      if (sql === "second") {
+        throw new Error("syntax error at or near second")
+      }
+      return undefined
+    })
+
+    await expect(runMigrate(client, createLog())).rejects.toThrow(
+      "syntax error at or near second",
+    )
+
+    const inserts = sqls().filter(sql => sql.startsWith("insert into"))
+    expect(inserts).toHaveLength(1)
+    expect(inserts[0]).toContain("'20200101000000_first.sql'")
+    expect(sqls()).not.toContain("third")
+    expect(sqls().filter(sql => sql === "commit;")).toHaveLength(1)
+    expect(sqls().filter(sql => sql === "rollback;")).toHaveLength(1)
+    expect(sqls().at(-1)).toContain("pg_advisory_unlock")
+    expect(dumpSchema).not.toHaveBeenCalled()
+    expect(fs.readFileSync(schemaFilePath, "utf-8")).toBe("old-schema")
+  })
+
+  it("logs a rollback failure and rethrows the original migration error", async () => {
+    mockFs({
+      [schemaFilePath]: "old-schema",
+      [migrationDir]: { "20200101000000.sql": "bad" },
+    })
+    const rollbackError = new Error("connection terminated")
+    const { client, sqls } = createClient(sql => {
+      if (sql === "bad") {
+        throw new Error("migration failed")
+      }
+      if (sql === "rollback;") {
+        throw rollbackError
+      }
+      return undefined
+    })
+    const log = createLog()
+
+    await expect(runMigrate(client, log)).rejects.toThrow("migration failed")
+
+    expect(log.error).toHaveBeenCalledWith(rollbackError)
+    expect(sqls().at(-1)).toContain("pg_advisory_unlock")
+  })
+
+  it("does not roll back when a no_transaction migration fails", async () => {
+    mockFs({
+      [schemaFilePath]: "old-schema",
+      [migrationDir]: {
+        "20200101000000.sql":
+          "-- no_transaction\ncreate index concurrently a on t (a);\nbad;",
+      },
+    })
+    const { client, sqls } = createClient(sql => {
+      if (sql === "bad") {
+        throw new Error("migration failed")
+      }
+      return undefined
+    })
+
+    await expect(runMigrate(client, createLog())).rejects.toThrow(
+      "migration failed",
+    )
+
+    expect(sqls()).not.toContain("begin transaction;")
+    expect(sqls()).not.toContain("rollback;")
+    // The first command was applied before the failure.
+    expect(sqls()).toContain(
+      "-- no_transaction\ncreate index concurrently a on t (a)",
+    )
+    expect(sqls().some(sql => sql.startsWith("insert into"))).toBe(false)
+  })
+
+  it("logs and swallows an error when releasing the lock fails after success", async () => {
+    mockFs({
+      [schemaFilePath]: "old-schema",
+      [migrationDir]: { "20200101000000.sql": "migration1" },
+    })
+    vi.mocked(dumpSchema).mockResolvedValueOnce("new-schema")
+    const unlockError = new Error("unlock failed")
+    const { client } = createClient(sql => {
+      if (sql.includes("pg_advisory_unlock")) {
+        throw unlockError
+      }
+      return undefined
+    })
+    const log = createLog()
+
+    await expect(runMigrate(client, log)).resolves.toBeUndefined()
+
+    expect(log.error).toHaveBeenCalledWith(unlockError)
+    expect(fs.readFileSync(schemaFilePath, "utf-8")).toBe("new-schema")
+  })
+
+  it("rethrows the migration error, not the lock release error, when both fail", async () => {
+    mockFs({
+      [schemaFilePath]: "old-schema",
+      [migrationDir]: { "20200101000000.sql": "bad" },
+    })
+    const unlockError = new Error("unlock failed")
+    const { client } = createClient(sql => {
+      if (sql === "bad") {
+        throw new Error("migration failed")
+      }
+      if (sql.includes("pg_advisory_unlock")) {
+        throw unlockError
+      }
+      return undefined
+    })
+    const log = createLog()
+
+    await expect(runMigrate(client, log)).rejects.toThrow("migration failed")
+    expect(log.error).toHaveBeenCalledWith(unlockError)
+  })
+
+  it("releases the lock when the migration table cannot be created", async () => {
+    mockFs({ [migrationDir]: {} })
+    const { client, sqls } = createClient(sql => {
+      if (sql.startsWith("create table if not exists")) {
+        throw new Error("permission denied for schema public")
+      }
+      return undefined
+    })
+
+    await expect(runMigrate(client, createLog())).rejects.toThrow(
+      "permission denied for schema public",
+    )
+    expect(sqls().at(-1)).toContain("pg_advisory_unlock")
+  })
+
+  it("does not apply migrations or release the lock when acquiring the lock fails", async () => {
+    mockFs({
+      [schemaFilePath]: "old-schema",
+      [migrationDir]: { "20200101000000.sql": "migration1" },
+    })
+    const { client, sqls } = createClient(sql => {
+      if (sql.includes("pg_try_advisory_lock")) {
+        throw new Error("connection refused")
+      }
+      return undefined
+    })
+
+    await expect(runMigrate(client, createLog())).rejects.toThrow(
+      "connection refused",
+    )
+    expect(sqls()).not.toContain("migration1")
+    expect(sqls().some(sql => sql.includes("pg_advisory_unlock"))).toBe(false)
+  })
+
+  it("restores statement_timeout when a migration fails", async () => {
+    mockFs({
+      [schemaFilePath]: "old-schema",
+      [migrationDir]: { "20200101000000.sql": "bad" },
+    })
+    const { client, mockQuery } = createClient(sql => {
+      if (sql === "bad") {
+        throw new Error("migration failed")
+      }
+      return undefined
+    })
+
+    await expect(runMigrate(client, createLog(), 300)).rejects.toThrow(
+      "migration failed",
+    )
+
+    expect(mockQuery.mock.calls.at(-1)).toStrictEqual([
+      "select set_config('statement_timeout', $1, false);",
+      ["0"],
+    ])
+  })
+
+  it("restores statement_timeout when acquiring the lock fails", async () => {
+    mockFs({
+      [schemaFilePath]: "old-schema",
+      [migrationDir]: { "20200101000000.sql": "migration1" },
+    })
+    const { client, mockQuery } = createClient(sql => {
+      if (sql.includes("pg_try_advisory_lock")) {
+        throw new Error("connection refused")
+      }
+      return undefined
+    })
+
+    await expect(runMigrate(client, createLog(), 300)).rejects.toThrow(
+      "connection refused",
+    )
+
+    expect(mockQuery.mock.calls.at(-1)).toStrictEqual([
+      "select set_config('statement_timeout', $1, false);",
+      ["0"],
+    ])
+  })
+
+  it("logs a statement_timeout restore failure without masking the migration error", async () => {
+    mockFs({
+      [schemaFilePath]: "old-schema",
+      [migrationDir]: { "20200101000000.sql": "bad" },
+    })
+    const restoreError = new Error("restore failed")
+    const { client } = createClient((sql, values) => {
+      if (sql === "bad") {
+        throw new Error("migration failed")
+      }
+      if (
+        sql.includes("set_config('statement_timeout'") &&
+        values?.[0] === "0"
+      ) {
+        throw restoreError
+      }
+      return undefined
+    })
+    const log = createLog()
+
+    await expect(runMigrate(client, log, 300)).rejects.toThrow(
+      "migration failed",
+    )
+    expect(log.error).toHaveBeenCalledWith(restoreError)
+  })
+
+  it("restores statement_timeout when there are no migrations to apply", async () => {
+    mockFs({ [schemaFilePath]: "old-schema", [migrationDir]: {} })
+    const { client, mockQuery } = createClient()
+
+    await runMigrate(client, createLog(), 300)
+
+    expect(mockQuery.mock.calls.at(-1)).toStrictEqual([
+      "select set_config('statement_timeout', $1, false);",
+      ["0"],
+    ])
   })
 })
 
