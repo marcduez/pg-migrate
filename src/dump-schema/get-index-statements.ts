@@ -1,4 +1,4 @@
-import { Client } from "pg"
+import type { Client } from "pg"
 
 /**
  * Returns a `CREATE INDEX` / `CREATE UNIQUE INDEX` statement for each index that was not created by a constraint.

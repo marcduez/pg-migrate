@@ -1,7 +1,8 @@
 import crypto from "crypto"
 import fs from "fs"
 import path from "path"
-import { Client, ClientBase, escapeIdentifier, escapeLiteral } from "pg"
+import type { Client, ClientBase } from "pg"
+import { escapeIdentifier, escapeLiteral } from "pg"
 import { dumpSchema } from "./dump-schema/dump-schema.js"
 import {
   acquireLock,

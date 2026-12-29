@@ -4,6 +4,7 @@ import path from "path"
 import { Client } from "pg"
 import yargs from "yargs"
 import { hideBin } from "yargs/helpers"
+import type { WriteSchemaMode } from "./index.js"
 import {
   createDatabaseMigration,
   dumpSchemaToFile,
@@ -11,7 +12,6 @@ import {
   migrateV2ToV3,
   overwriteDatabaseMd5,
   WRITE_SCHEMA_MODES,
-  type WriteSchemaMode,
 } from "./index.js"
 
 const getClient = ({

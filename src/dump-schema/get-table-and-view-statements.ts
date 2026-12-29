@@ -1,4 +1,4 @@
-import { type Client } from "pg"
+import type { Client } from "pg"
 
 /**
  * Returns `CREATE TABLE` / `CREATE VIEW` statements, skipping any tables and views that are hoisted by `getFunctionStatements`.
