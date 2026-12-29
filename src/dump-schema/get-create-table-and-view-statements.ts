@@ -1,4 +1,4 @@
-import { type Client } from "pg"
+import type { Client } from "pg"
 
 /**
  * Returns `CREATE TABLE` / `CREATE VIEW` / `CREATE MATERIALIZED VIEW` statements for each table and view, including column definitions, and partitioning.

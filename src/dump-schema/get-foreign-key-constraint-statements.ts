@@ -1,4 +1,4 @@
-import { type Client } from "pg"
+import type { Client } from "pg"
 
 /**
  * Returns an `ALTER TABLE ... ADD CONSTRAINT` statement for each foreign key constraint.

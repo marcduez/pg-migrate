@@ -1,4 +1,4 @@
-import { type Client } from "pg"
+import type { Client } from "pg"
 
 /**
  * Returns a `CREATE EXTENSION IF NOT EXISTS` statement for each extension.

@@ -1,4 +1,4 @@
-import { type Client } from "pg"
+import type { Client } from "pg"
 
 /**
  * Returns a `COMMENT ON SCHEMA` statement for each schema with a defined comment.
