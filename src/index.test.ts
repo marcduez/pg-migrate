@@ -13,6 +13,7 @@ import {
   migrateDatabase,
   migrateV2ToV3,
   overwriteDatabaseMd5,
+  type WriteSchemaMode,
 } from "./index.js"
 
 vi.mock("pg", () => {
@@ -637,7 +638,7 @@ migration2`
 
     await expect(
       migrateDatabase(client, undefined, undefined, undefined, true),
-    ).rejects.toThrow("Database schema was unexpectedly changed by migrations!")
+    ).rejects.toThrow("Database schema does not match schema file")
   })
 
   it("does not throw when throwOnChangedSchema=true and schema is not changed by migration", async () => {
@@ -1009,6 +1010,117 @@ describe("migrateDatabase() error handling", () => {
   })
 })
 
+describe("migrateDatabase() writeSchema", () => {
+  let schemaFilePath: string
+
+  beforeEach(() => {
+    schemaFilePath = path.join(process.cwd(), "schema.sql")
+  })
+
+  const createClient = () => {
+    const client = new Client()
+    const mockQuery = (
+      vi.spyOn(client, "query") as unknown as MockInstance<
+        (sql: string) => Promise<QueryResult>
+      >
+    ).mockImplementation(async (sql: string) => {
+      if (sql.includes("pg_try_advisory_lock")) {
+        return { rows: [{ acquired: true }] } as QueryResult
+      }
+      if (sql.includes("pg_advisory_unlock")) {
+        return { rows: [{ released: true }] } as QueryResult
+      }
+      if (sql.includes("information_schema.tables")) {
+        return { rows: [{ exists: true }] } as QueryResult
+      }
+      return { rows: [] as unknown[] } as QueryResult
+    })
+    return { client, mockQuery }
+  }
+
+  const runMigrate = (
+    client: Client,
+    writeSchema?: WriteSchemaMode,
+    throwOnChangedSchema = false,
+    schemaFile?: string,
+  ) =>
+    migrateDatabase(
+      client,
+      undefined,
+      undefined,
+      schemaFile,
+      throwOnChangedSchema,
+      undefined,
+      undefined,
+      writeSchema,
+    )
+
+  it("does not write schema by default when there are no migrations to apply", async () => {
+    writeTree({ "schema.sql": "old-schema", migrations: {} })
+    const { client } = createClient()
+
+    await runMigrate(client)
+
+    expect(dumpSchema).not.toHaveBeenCalled()
+    expect(fs.readFileSync(schemaFilePath, "utf-8")).toBe("old-schema")
+  })
+
+  it("creates a missing schema file when always and there are no migrations to apply", async () => {
+    writeTree({ migrations: {} })
+    vi.mocked(dumpSchema).mockResolvedValueOnce("new-schema")
+    const { client } = createClient()
+
+    await runMigrate(client, "always")
+
+    expect(fs.readFileSync(schemaFilePath, "utf-8")).toBe("new-schema")
+  })
+
+  it("throws and releases the lock when always, throwOnChangedSchema=true, and schema differs with no migrations to apply", async () => {
+    writeTree({ "schema.sql": "old-schema", migrations: {} })
+    vi.mocked(dumpSchema).mockResolvedValueOnce("new-schema")
+    const { client, mockQuery } = createClient()
+
+    await expect(runMigrate(client, "always", true)).rejects.toThrow(
+      `Database schema does not match schema file ${schemaFilePath}`,
+    )
+
+    expect(fs.readFileSync(schemaFilePath, "utf-8")).toBe("old-schema")
+    expect(mockQuery.mock.calls.at(-1)?.[0]).toContain("pg_advisory_unlock")
+  })
+
+  it("applies migrations without writing schema when never", async () => {
+    writeTree({
+      "schema.sql": "old-schema",
+      migrations: { "20200101000000.sql": "migration1" },
+    })
+    const { client, mockQuery } = createClient()
+
+    await runMigrate(client, "never")
+
+    expect(mockQuery.mock.calls.map(([sql]) => sql)).toContain("migration1")
+    expect(dumpSchema).not.toHaveBeenCalled()
+    expect(fs.readFileSync(schemaFilePath, "utf-8")).toBe("old-schema")
+  })
+
+  it("throws before querying when never is combined with throwOnChangedSchema=true", async () => {
+    const { client, mockQuery } = createClient()
+
+    await expect(runMigrate(client, "never", true)).rejects.toThrow(
+      "Cannot throw on changed schema when the schema file is never written",
+    )
+    expect(mockQuery).not.toHaveBeenCalled()
+  })
+
+  it("throws before querying when always is combined with an empty schema file path", async () => {
+    const { client, mockQuery } = createClient()
+
+    await expect(runMigrate(client, "always", false, "")).rejects.toThrow(
+      "Cannot always write the schema file when no schema file path is provided",
+    )
+    expect(mockQuery).not.toHaveBeenCalled()
+  })
+})
+
 describe("migrateV2ToV3", () => {
   it("throws if migration directory does not exist", async () => {
     await expect(migrateV2ToV3(new Client())).rejects.toThrow(
@@ -1327,7 +1439,7 @@ describe("dumpSchemaToFile()", () => {
 
     await expect(
       dumpSchemaToFile(client, schemaFilePath, undefined, true),
-    ).rejects.toThrow("Database schema was unexpectedly changed by migrations!")
+    ).rejects.toThrow("Database schema does not match schema file")
   })
 
   it("does not throw when throwOnChangedSchema=true and schema is not changed by migration", async () => {

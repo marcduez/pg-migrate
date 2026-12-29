@@ -10,6 +10,8 @@ import {
   migrateDatabase,
   migrateV2ToV3,
   overwriteDatabaseMd5,
+  WRITE_SCHEMA_MODES,
+  type WriteSchemaMode,
 } from "./index.js"
 
 const getClient = ({
@@ -101,6 +103,7 @@ yargs(hideBin(process.argv))
     throwOnChangedSchema: boolean
     timeoutSeconds?: number
     username?: string
+    writeSchema: WriteSchemaMode
   }>({
     command: "migrate",
     describe: "Apply un-applied database migrations",
@@ -118,14 +121,21 @@ yargs(hideBin(process.argv))
       "schema-file": {
         alias: "s",
         default: "schema.sql",
+        describe: "File that the database schema will be written to",
+      },
+      "write-schema": {
+        alias: "w",
+        choices: WRITE_SCHEMA_MODES,
+        default: "on-migrate",
         describe:
-          "File that the database schema will be written to after applying migrations (set to empty string to skip writing schema)",
+          "When to write the schema file: only if migrations were applied, always, or never",
       },
       "throw-on-changed-schema": {
         alias: "c",
+        boolean: true,
         default: false,
         describe:
-          "If set, pg-migrate will throw an error if it detects that the database schema was changed by applying migrations",
+          "If set, pg-migrate will throw an error instead of updating the schema file if the database schema differs from it (cannot be used with --write-schema=never)",
       },
       "timeout-seconds": {
         alias: "T",
@@ -174,6 +184,7 @@ yargs(hideBin(process.argv))
       throwOnChangedSchema,
       timeoutSeconds,
       username,
+      writeSchema,
     }) => {
       const resolvedMigrationDir = path.isAbsolute(migrationDir)
         ? migrationDir
@@ -195,6 +206,8 @@ yargs(hideBin(process.argv))
           schemaFile,
           throwOnChangedSchema,
           timeoutSeconds,
+          undefined,
+          writeSchema,
         )
       } finally {
         await client.end()

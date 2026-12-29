@@ -1,6 +1,6 @@
 {
   "name": "@marcduez/pg-migrate",
-  "version": "3.0.12",
+  "version": "3.0.13",
   "main": "./cjs/index.js",
   "module": "./esm/index.js",
   "type": "commonjs",

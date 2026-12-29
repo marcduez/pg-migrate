@@ -157,6 +157,28 @@ $ npm run pg-migrate migrate
 $ yarn pg-migrate migrate
 ```
 
+#### Controlling when the schema file is written
+
+Use the `--write-schema` option to choose when `migrate` writes the schema file. The file is only ever written if its contents would change.
+
+| Value                  | Behaviour                                                                                                 |
+| ---------------------- | --------------------------------------------------------------------------------------------------------- |
+| `on-migrate` (default) | Writes the schema file if at least one migration was applied.                                             |
+| `always`               | Writes the schema file even if there were no migrations to apply. Useful if the file is missing or stale. |
+| `never`                | Does not write the schema file. Useful in production.                                                     |
+
+```sh
+$ yarn pg-migrate migrate --write-schema=always
+```
+
+In script, pass the same value as the last argument to `migrateDatabase`.
+
+To check that a database matches your committed schema file, for instance in CI, combine `always` with `--throw-on-changed-schema`. This throws an error if they differ, instead of updating the file. Any pending migrations are still applied first.
+
+```sh
+$ yarn pg-migrate migrate --write-schema=always --throw-on-changed-schema
+```
+
 ### Overwriting the md5 digest of a migration in the database with the one from a file
 
 If you've been working on a migration, and the latest version of your file captures everything you've made to the database, but at the time you ran migrations the digest was different, you can use the `overwrite-md5` command to update the digest in the database to match the one from your file. This is not a common operation.
@@ -204,7 +226,7 @@ $ yarn pg-migrate overwrite-md5 "20260122153125_my_migration.sql"
 In script:
 
 ```typescript
-import { updateSchemaFile } from "@marcduez/pg-migrate"
+import { dumpSchemaToFile } from "@marcduez/pg-migrate"
 import { Client } from "pg"
 ;(async () => {
   const client = new Client({
@@ -212,7 +234,7 @@ import { Client } from "pg"
   })
   await client.connect()
   try {
-    await updateSchemaFile("schema.sql", client)
+    await dumpSchemaToFile(client, "schema.sql")
   } finally {
     await client.end()
   }
@@ -222,9 +244,9 @@ import { Client } from "pg"
 Using the CLI:
 
 ```sh
-$ npm run pg-migrate update-schema
+$ npm run pg-migrate dump-schema
 
-$ yarn pg-migrate update-schema
+$ yarn pg-migrate dump-schema
 ```
 
 ### Throwing if database is not fully migrated

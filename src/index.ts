@@ -18,6 +18,15 @@ const MIGRATION_TABLE_NAME = "migrations"
 const MIGRATION_FILE_PATTERN = /^\d{14}(_.*)?\.sql$/i
 const SCHEMA_FILE = "schema.sql"
 
+/**
+ * When migrateDatabase() should write the schema file. In every mode, the file is only written if its contents changed.
+ * - on-migrate: only when at least one migration was applied
+ * - always: even when there were no migrations to apply
+ * - never: do not write the schema file
+ */
+export const WRITE_SCHEMA_MODES = ["on-migrate", "always", "never"] as const
+export type WriteSchemaMode = (typeof WRITE_SCHEMA_MODES)[number]
+
 const migrationTableExists = async (client: ClientBase, tableName: string) =>
   (
     await client.query<{ exists: boolean }>(
@@ -223,10 +232,11 @@ export const databaseNeedsMigration = async (
  * @param client - The database client to use.
  * @param migrationDir - The migration directory to use.
  * @param migrationTableName - The migration table name to use.
- * @param schemaFile - The path to the file to write the database schema to after applying the migrations. Set to empty string to skip writing the database schema to file.
- * @param throwOnChangedSchema - Whether to throw an error if the current database schema differs from the schema in the schema file.
+ * @param schemaFile - The path to the file to write the database schema to after applying the migrations. Not used if writeSchema is "never".
+ * @param throwOnChangedSchema - Whether to throw an error if the current database schema differs from the schema in the schema file. Only checked when the schema file would be written, so cannot be combined with a writeSchema of "never".
  * @param statementTimeoutSeconds - The number of seconds to set for statement_timeout when applying the migrations. If not set, the existing statement_timeout is not modified.
  * @param log - The logger to use.
+ * @param writeSchema - When to write the schema file: "on-migrate" (only if migrations were applied), "always", or "never".
  */
 export const migrateDatabase = async (
   client: Client,
@@ -241,7 +251,19 @@ export const migrateDatabase = async (
     warn: (message: unknown) => console.warn(message),
     error: (message: unknown) => console.error(message),
   },
+  writeSchema: WriteSchemaMode = "on-migrate",
 ) => {
+  if (writeSchema === "never" && throwOnChangedSchema) {
+    throw new Error(
+      "Cannot throw on changed schema when the schema file is never written",
+    )
+  }
+  if (writeSchema === "always" && !schemaFile) {
+    throw new Error(
+      "Cannot always write the schema file when no schema file path is provided",
+    )
+  }
+
   // If statementTimeoutSeconds is defined, set aside the current statement_timeout and set a new one.
   let currentStatementTimeout: string | null = null
   if (statementTimeoutSeconds !== undefined) {
@@ -284,9 +306,6 @@ export const migrateDatabase = async (
           ? "There is 1 database migration to apply"
           : `There are ${filenamesToMigrate.length} database migrations to apply`,
       )
-      if (!filenamesToMigrate.length) {
-        return
-      }
 
       for (const filename of filenamesToMigrate) {
         const digest = digestsFromFiles.get(filename)!
@@ -336,14 +355,19 @@ export const migrateDatabase = async (
         }
       }
 
-      // Write the new database schema to file
-      await dumpSchemaToFile(
-        client,
-        schemaFile,
-        migrationTableName,
-        throwOnChangedSchema,
-        log,
-      )
+      // Write the database schema to file
+      if (
+        writeSchema === "always" ||
+        (writeSchema === "on-migrate" && filenamesToMigrate.length)
+      ) {
+        await dumpSchemaToFile(
+          client,
+          schemaFile,
+          migrationTableName,
+          throwOnChangedSchema,
+          log,
+        )
+      }
     } finally {
       try {
         await releaseLock(client)
@@ -601,7 +625,9 @@ export const dumpSchemaToFile = async (
     log.info("Not updating schema file - no changes detected")
   } else {
     if (throwOnChangedSchema) {
-      throw new Error("Database schema was unexpectedly changed by migrations!")
+      throw new Error(
+        `Database schema does not match schema file ${resolvedSchemaFile}`,
+      )
     }
     await fs.promises.writeFile(resolvedSchemaFile, schema, "utf8")
     log.info("Updated schema file")
